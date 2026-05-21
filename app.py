@@ -59,7 +59,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-API_URL = os.getenv("API_URL", "http://0.0.0.0:8000")
+API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
 
 def check_api_health():
     try:
@@ -96,6 +96,23 @@ def get_prediction(payload):
     else:
         st.error(f"API Error: {response.text}")
         return None
+
+
+def request_pdf_report(payload, probability, ai_advice, feature_importances, optimal_interest_rate):
+    response = requests.post(f"{API_URL}/generate_report", json={
+        "applicant_data": payload,
+        "probability": probability,
+        "ai_advice": ai_advice,
+        "feature_importances": feature_importances,
+        "optimal_interest_rate": optimal_interest_rate
+    })
+    if response.status_code == 200:
+        st.session_state.pdf_bytes = response.content
+        st.session_state.pdf_error = None
+    else:
+        st.session_state.pdf_bytes = None
+        st.session_state.pdf_error = f"PDF generation failed ({response.status_code}): {response.text}"
+        st.error(st.session_state.pdf_error)
 
 # Form Fields definition
 with tab1:
@@ -150,15 +167,16 @@ if analyze_button:
             st.session_state.feature_importances = data.get("feature_importances", {})
             st.session_state.shap_base_value = data.get("shap_base_value", 0.5)
             st.session_state.ai_advice = data.get("ai_advice", "")
+            st.session_state.pdf_error = None
             
             # Fetch PDF
-            pdf_req = requests.post(f"{API_URL}/generate_report", json={
-                "applicant_data": payload,
-                "probability": st.session_state.last_probability,
-                "ai_advice": st.session_state.ai_advice
-            })
-            if pdf_req.status_code == 200:
-                st.session_state.pdf_bytes = pdf_req.content
+            request_pdf_report(
+                payload,
+                st.session_state.last_probability,
+                st.session_state.ai_advice,
+                st.session_state.feature_importances,
+                st.session_state.optimal_interest_rate
+            )
 
 with tab2:
     if not st.session_state.get("prediction_made"):
@@ -178,10 +196,26 @@ with tab2:
                 st.markdown(f'<div class="prediction-card-high"><div class="prediction-title">🛑 REJECTED</div><div class="prediction-prob">Risk Probability: {prob:.1%}</div></div>', unsafe_allow_html=True)
             
             st.markdown("### 🤖 Generative AI Underwriter XAI Notes")
-            st.info(st.session_state.ai_advice)
+            advice_text = st.session_state.ai_advice or "No AI advice returned."
+            if advice_text.startswith("⚠️") or "AI Underwriter Unavailable" in advice_text or "Agent Error" in advice_text:
+                st.warning(advice_text)
+            else:
+                st.info(advice_text)
             
-            if "pdf_bytes" in st.session_state:
+            if st.session_state.get("pdf_bytes"):
                 st.download_button("📥 Download Official XAI PDF Report", st.session_state.pdf_bytes, "Risk_Report.pdf", "application/pdf", use_container_width=True)
+            else:
+                st.warning("The PDF report is not yet available. Click the button below to generate it.")
+                if st.button("Generate PDF Report", use_container_width=True):
+                    request_pdf_report(
+                        st.session_state.base_payload,
+                        st.session_state.last_probability,
+                        st.session_state.ai_advice,
+                        st.session_state.feature_importances,
+                        st.session_state.optimal_interest_rate
+                    )
+                if st.session_state.get("pdf_error"):
+                    st.error(st.session_state.pdf_error)
 
         with c2:
             st.markdown("### XAI Mathematical Proof (SHAP Waterfall)")

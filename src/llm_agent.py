@@ -1,6 +1,12 @@
 import os
+from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+
+dotenv_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
+load_dotenv(dotenv_path)
+
+print("Loaded Key Present:", bool(os.getenv("GEMINI_API_KEY")))
 
 def get_financial_advice(applicant_data: dict, risk_probability: float, feature_importances: dict) -> str:
     """
@@ -41,8 +47,12 @@ def get_financial_advice(applicant_data: dict, risk_probability: float, feature_
         
     except Exception as e:
         error_str = str(e)
-        # Catch highly-demanded API limits and return a clean fallback instead of a raw JSON error
-        if "503" in error_str or "UNAVAILABLE" in error_str or "429" in error_str:
+        error_lower = error_str.lower()
+
+        if "api key not valid" in error_lower or "api_key_invalid" in error_lower or "invalid_argument" in error_lower:
+            return _build_api_key_fallback(applicant_data, risk_probability, feature_importances, error_str)
+
+        if "503" in error_str or "unavailable" in error_lower or "429" in error_str or "rate limit" in error_lower:
             decision = "APPROVED" if risk_probability < 0.5 else "REJECTED (High Risk)"
             fallback = f"*(Note: The AI Underwriter is currently experiencing high server demand. Here is a standard automated breakdown.)*\n\n"
             fallback += f"**Risk Decision:** {decision}\n\n"
@@ -55,8 +65,43 @@ def get_financial_advice(applicant_data: dict, risk_probability: float, feature_
                 fallback += "\n\n**Recommendation:** Your strong financial profile indicates reliable creditworthiness. Setting up automatic payments is recommended to maintain this good standing."
                 
             return fallback
-            
-        return f"⚠️ **Agent Error:** Failed to generate AI advice. Details: {error_str}"
+
+        return _build_generic_fallback(applicant_data, risk_probability, feature_importances, error_str)
+
+
+def _build_api_key_fallback(app_data: dict, prob: float, importances: dict, error_str: str) -> str:
+    decision = "APPROVED" if prob < 0.5 else "REJECTED (High Risk)"
+    top_factors = sorted(importances.items(), key=lambda x: abs(x[1]), reverse=True)[:3] if importances else []
+    top_lines = "\n".join([f"- {k}: {v * 100:.1f}% influence" for k, v in top_factors]) if top_factors else "- Model drivers are unavailable."
+
+    fallback = (
+        f"⚠️ **AI Underwriter Unavailable:** Google Gemini could not authenticate the configured API key. "
+        f"Please verify `GEMINI_API_KEY` in your `.env` file and restart the FastAPI server.\n\n"
+        f"**Fallback Summary:** Based on the model output, the applicant is classified as **{decision}** with an estimated default probability of **{prob * 100:.1f}%**.\n\n"
+        "Key drivers from the risk model:\n"
+        f"{top_lines}\n\n"
+    )
+
+    if prob >= 0.5:
+        fallback += (
+            "**Recommendation:** This applicant should consider lowering the requested loan amount or increasing stable income to improve the Debt-to-Income ratio. "
+            "Improving these factors over the next 6 months can raise approval odds."
+        )
+    else:
+        fallback += (
+            "**Recommendation:** This applicant has a solid profile. Continue maintaining steady income and avoid new high-balance debt to keep this strong standing."
+        )
+
+    return fallback
+
+
+def _build_generic_fallback(app_data: dict, prob: float, importances: dict, error_str: str) -> str:
+    decision = "APPROVED" if prob < 0.5 else "REJECTED (High Risk)"
+    return (
+        f"⚠️ **AI Underwriter Unavailable:** Unable to generate a Gemini response due to a service error. "
+        f"Details: {error_str}\n\n"
+        f"Fallback Summary: The applicant is classified as **{decision}** with an estimated default probability of **{prob * 100:.1f}%**."
+    )
 
 def _build_underwriter_prompt(app_data: dict, prob: float, importances: dict) -> str:
     """Helper formatting function to construct the LLM prompt"""

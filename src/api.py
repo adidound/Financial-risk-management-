@@ -6,7 +6,8 @@ from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from src.llm_agent import get_financial_advice
 
-load_dotenv() # Load GEMINI_API_KEY from .env locally
+dotenv_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
+load_dotenv(dotenv_path)  # Load GEMINI_API_KEY from the repository root .env
 
 app = FastAPI(title="Financial Risk API", version="1.0.0", description="API for predicting loan default risk")
 
@@ -143,6 +144,7 @@ def predict_risk(data: ApplicantData):
             risk_probability=prob, 
             feature_importances=shap_dict # Sending precise SHAP logic instead of generic importances
         )
+        ai_advice = _sanitize_agent_advice(ai_advice, prob)
         
         return {
             "probability": prob,
@@ -156,13 +158,33 @@ def predict_risk(data: ApplicantData):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+
+def _sanitize_agent_advice(ai_advice: str, prob: float) -> str:
+    """Fix any stale literal placeholders in returned AI advice."""
+    if not isinstance(ai_advice, str):
+        return str(ai_advice)
+
+    replacements = {
+        "{decision}": "APPROVED" if prob < 0.5 else "REJECTED (High Risk)",
+        "{prob * 100:.1f}%": f"{prob * 100:.1f}%",
+        "{prob * 100:.1f}": f"{prob * 100:.1f}",
+    }
+
+    for old, new in replacements.items():
+        ai_advice = ai_advice.replace(old, new)
+
+    return ai_advice
+
 from fastapi.responses import Response
 from src.pdf_generator import generate_pdf_report
+from typing import Optional
 
 class ReportRequest(BaseModel):
     applicant_data: dict
     probability: float
     ai_advice: str
+    feature_importances: Optional[dict] = None
+    optimal_interest_rate: Optional[float] = None
 
 @app.post("/generate_report")
 def create_report(req: ReportRequest):
@@ -171,7 +193,9 @@ def create_report(req: ReportRequest):
         pdf_bytes = generate_pdf_report(
             applicant_data=req.applicant_data,
             probability=req.probability,
-            ai_advice=req.ai_advice
+            ai_advice=req.ai_advice,
+            feature_importances=req.feature_importances,
+            optimal_interest_rate=req.optimal_interest_rate
         )
         return Response(
             content=pdf_bytes,
